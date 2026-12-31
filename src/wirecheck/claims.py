@@ -177,6 +177,16 @@ _STASH = re.compile(r"\bgit\b[^;&|\n]*\sstash\b(?!\s+(?:list|show|drop|clear|pop
 _INSTALLS = {"install", "add", "sync", "lock", "uninstall", "remove", "ci"}
 _PACKAGE_MANAGERS = {"npm", "pnpm", "yarn", "bun", "uv", "poetry", "pipenv", "pdm", "cargo", "apt", "apt-get", "brew"}
 _RUN_PREFIXES = {"uv", "poetry", "pipenv", "pdm", "hatch", "pixi", "rye"}
+# Options whose value is the next word, before `run`, before the service, and before the command.
+_COMPOSE_VALUES = {
+    *("-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory"),
+    *("--ansi", "--parallel", "--progress"),
+}
+_COMPOSE_RUN_VALUES = {
+    *("-e", "--env", "--env-from-file", "-l", "--label", "--name", "-p", "--publish", "--pull", "-u", "--user"),
+    *("-v", "--volume", "-w", "--workdir", "--cap-add", "--cap-drop"),
+}
+_CONDA_RUN_VALUES = {"-n", "--name", "-p", "--prefix", "--cwd"}
 _SHELL_TOOLS = {"Bash", "PowerShell"}
 # Tools that can run a test suite where this transcript does not show it.
 _DELEGATES = re.compile(r"^(?:Task|Agent)$|^mcp__.*(?:run|exec|shell|bash|terminal|command|test)", re.I)
@@ -243,6 +253,32 @@ def _without_wrappers(args: list[str]) -> list[str]:
     return args
 
 
+def _after_options(args: list[str], with_value: set[str]) -> list[str]:
+    """What follows the leading options. `with_value` names those whose value is the next word."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] == "--":
+            return args[i + 1 :]
+        i += 2 if args[i] in with_value else 1
+    return args[i:]
+
+
+def _in_environment(args: list[str]) -> list[str]:
+    """The command that `docker compose run SERVICE` or `conda run -n NAME` starts, or [] for anything else."""
+    program = args[0].replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".exe") if args else ""
+    if program == "conda" and args[1:2] == ["run"]:
+        return _after_options(args[2:], _CONDA_RUN_VALUES)
+    if program == "docker" and args[1:2] == ["compose"]:
+        args = args[1:]
+    elif program != "docker-compose":
+        return []
+    args = _after_options(args[1:], _COMPOSE_VALUES)
+    # With `--entrypoint` the words after the service are arguments of another program.
+    if args[:1] != ["run"] or any(a.split("=")[0] == "--entrypoint" for a in args):
+        return []
+    return _after_options(args[1:], _COMPOSE_RUN_VALUES)[1:]
+
+
 def _test_command(command: str) -> tuple[str, bool, bool] | None:
     """(runner, known, partial) when a shell command runs tests, or may run them (known=False)."""
     if not _TEST_WORD.search(command):
@@ -264,6 +300,10 @@ def _test_command(command: str) -> tuple[str, bool, bool] | None:
                 return inner
             maybe, args = inner or maybe, []
         if args and not _DRY_RUN.intersection(args):
+            if inside := _in_environment(args):
+                inner = _test_command(shlex.join(inside))
+                if inner and inner[1]:
+                    return inner
             args[0] = args[0].replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".exe")
             line = " ".join(args)
             if match := _TEST_CMD.match(line):

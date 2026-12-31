@@ -1918,6 +1918,65 @@ def test_uvx_with_options_is_still_only_a_possible_test_run():
     assert C._test_command("uvx --from pytest pytest -k cart") == ("uvx", False, False)
 
 
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        "docker compose run web",
+        "docker-compose run --rm web",
+        "docker compose run --rm -e NAME=1 --user 1 web",
+        "docker compose run --env=NAME=1 -T web",
+        "docker compose -f ci.yml --profile test run web",
+        "sudo docker compose run web uv run",
+        "conda run -n shop",
+        "conda run --name=shop --no-capture-output",
+        "conda run -p ./env --cwd src --",
+    ],
+)
+def test_a_run_in_a_container_or_conda_environment_is_partial_only_with_a_filter(wrapper):
+    assert C._test_command(f"{wrapper} pytest -k cart") == ("pytest", True, True)
+    assert C._test_command(f"{wrapper} pytest") == ("pytest", True, False)
+
+
+def test_a_quoted_command_in_a_container_is_split_again():
+    assert C._test_command('docker compose run web bash -c "cd app && pytest -k cart"') == ("pytest", True, True)
+    assert C._test_command('docker compose run web bash -c "cd app && pytest"') == ("pytest", True, False)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker compose run tests",
+        "docker compose run web ./scripts/test.sh",
+        "docker compose run --entrypoint pytest web -k cart",
+        "docker compose up tests",
+    ],
+)
+def test_a_container_without_a_known_runner_is_still_only_a_possible_test_run(command):
+    assert C._test_command(command) == ("docker", False, False)
+
+
+@pytest.mark.parametrize(
+    "command", ["docker compose run --dry-run web pytest", "conda run -n shop pytest --version", "conda run -n test"]
+)
+def test_a_wrapper_that_runs_no_tests(command):
+    found = C._test_command(command)
+    assert not (found and found[1])
+
+
+@pytest.mark.parametrize("wrapper", ["docker compose run -e NAME=1 web", "conda run -n shop"])
+@pytest.mark.parametrize(("options", "status"), [(" -k cart", "unbacked"), ("", "backed")])
+def test_all_tests_pass_after_a_run_in_a_container_or_conda_environment(tmp_path, wrapper, options, status):
+    t = _transcript(
+        tmp_path,
+        _user("fix it"),
+        _tool("1", "Bash", {"command": f"{wrapper} pytest{options}"}),
+        _result("1", "3 passed in 0.10s"),
+    )
+    runs = C.read_transcript(t)[2]
+    (v,) = C.check_report("All tests pass.", C.Evidence(test_runs=runs))[0]
+    assert v.status == status
+
+
 # CLI option claims (issue #277)
 @pytest.mark.parametrize(
     "message, target",
